@@ -102,6 +102,12 @@ def test_apply_schedule_request_mirrors_eve_connect():
     assert [(p["startPeriod"], p["limit"]) for p in periods] == [(0, 0), (1, 0)]
 
 
+def test_apply_schedule_request_targets_connector_1():
+    """The apply-schedule profile goes to connector 1, other profiles to 0."""
+    assert charging.build_apply_schedule_request()["connectorId"] == charging.APPLY_SCHEDULE_CONNECTOR_ID == 1
+    assert charging.build_pause_request()["connectorId"] == 0
+
+
 def test_wrap_profile_request_is_idempotent():
     """Already wrapped requests are left alone."""
     wrapped = charging.wrap_profile_request({"chargingProfileId": 1})

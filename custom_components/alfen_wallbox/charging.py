@@ -105,8 +105,16 @@ def active_phases(voltages: list[Any], fallback: int | None = None) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _wrap(profile: dict[str, Any]) -> dict[str, Any]:
-    return {"connectorId": 0, "csChargingProfiles": profile}
+def _wrap(profile: dict[str, Any], connector_id: int = 0) -> dict[str, Any]:
+    return {"connectorId": connector_id, "csChargingProfiles": profile}
+
+
+# Connector the apply-schedule profile is sent to. With connector 0 (the whole
+# station) a schedule enabled from Home Assistant keeps the wallbox at 0 A even
+# inside a time slot. Sent to connector 1, the wallbox opens and closes the
+# slots by itself, the same as a schedule enabled from the Eve Connect app
+# (tested on an Eve Single Pro-line, firmware 7.1.6).
+APPLY_SCHEDULE_CONNECTOR_ID = 1
 
 
 def wrap_profile_request(profile: dict[str, Any]) -> dict[str, Any]:
@@ -201,7 +209,8 @@ def build_apply_schedule_request() -> dict[str, Any]:
                     {"startPeriod": 1, "limit": 0, "numberPhases": DEFAULT_NUMBER_OF_PHASES},
                 ],
             },
-        }
+        },
+        connector_id=APPLY_SCHEDULE_CONNECTOR_ID,
     )
 
 
