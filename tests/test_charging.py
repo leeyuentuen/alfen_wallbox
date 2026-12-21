@@ -94,6 +94,14 @@ def test_build_pause_and_apply_schedule_requests():
     assert (apply["chargingProfileId"], apply["stackLevel"]) == (234202408, 1)
 
 
+def test_apply_schedule_request_mirrors_eve_connect():
+    """The app stores two zero periods (0 and 1) with useLocalTime false."""
+    apply = charging.build_apply_schedule_request()["csChargingProfiles"]
+    assert apply["useLocalTime"] is False
+    periods = apply["chargingSchedule"]["chargingSchedulePeriod"]
+    assert [(p["startPeriod"], p["limit"]) for p in periods] == [(0, 0), (1, 0)]
+
+
 def test_wrap_profile_request_is_idempotent():
     """Already wrapped requests are left alone."""
     wrapped = charging.wrap_profile_request({"chargingProfileId": 1})

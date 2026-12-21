@@ -180,23 +180,25 @@ def build_pause_request() -> dict[str, Any]:
 
 
 def build_apply_schedule_request() -> dict[str, Any]:
-    """Build the profile that blocks charging outside scheduled time slots."""
+    """Build the profile that blocks charging outside scheduled time slots.
+
+    Mirrors the profile the Eve Connect app stores (read back from a wallbox):
+    two zero periods at 0 and 1 and ``useLocalTime`` false, like the day
+    profiles. A single zero period has the shape of the pause profile.
+    """
     return _wrap(
         {
             "chargingProfileId": PROFILE_ID_APPLY_SCHEDULE,
             "chargingProfileKind": "Relative",
             "chargingProfilePurpose": PROFILE_PURPOSE_EXTERNAL,
             "stackLevel": 1,
-            "useLocalTime": True,
+            "useLocalTime": False,
             "useRandomisedDelay": False,
             "chargingSchedule": {
                 "chargingRateUnit": "A",
                 "chargingSchedulePeriod": [
-                    {
-                        "startPeriod": 0,
-                        "limit": 0,
-                        "numberPhases": DEFAULT_NUMBER_OF_PHASES,
-                    }
+                    {"startPeriod": 0, "limit": 0, "numberPhases": DEFAULT_NUMBER_OF_PHASES},
+                    {"startPeriod": 1, "limit": 0, "numberPhases": DEFAULT_NUMBER_OF_PHASES},
                 ],
             },
         }
