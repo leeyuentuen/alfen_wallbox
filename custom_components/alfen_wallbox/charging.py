@@ -109,12 +109,15 @@ def _wrap(profile: dict[str, Any], connector_id: int = 0) -> dict[str, Any]:
     return {"connectorId": connector_id, "csChargingProfiles": profile}
 
 
-# Connector the apply-schedule profile is sent to. With connector 0 (the whole
-# station) a schedule enabled from Home Assistant keeps the wallbox at 0 A even
-# inside a time slot. Sent to connector 1, the wallbox opens and closes the
-# slots by itself, the same as a schedule enabled from the Eve Connect app
-# (tested on an Eve Single Pro-line, firmware 7.1.6).
-APPLY_SCHEDULE_CONNECTOR_ID = 1
+# Connector the schedule profiles (apply-schedule and the day profiles) are
+# sent to. The apply-schedule profile limits the connector to 0 A and the day
+# profiles open the time slots on top of it, which only works when both are on
+# the same connector. With connector 0 (the whole station) a schedule set from
+# Home Assistant kept the wallbox at 0 A even inside a time slot. On connector
+# 1 the wallbox opens and closes the slots by itself, the same as a schedule
+# set from the Eve Connect app (tested on an Eve Single Pro-line, FW 7.1.6).
+SCHEDULE_CONNECTOR_ID = 1
+APPLY_SCHEDULE_CONNECTOR_ID = SCHEDULE_CONNECTOR_ID
 
 
 def wrap_profile_request(profile: dict[str, Any]) -> dict[str, Any]:
@@ -245,14 +248,32 @@ class TimeSlot:
         }
 
 
-def schedule_anchor(weekday: int, tzinfo: datetime.tzinfo) -> datetime.datetime:
-    """Return local midnight of the reference weekday used by the app."""
+def schedule_anchor(
+    weekday: int,
+    tzinfo: datetime.tzinfo,
+    now: datetime.datetime | None = None,
+) -> datetime.datetime:
+    """Return midnight of the app's reference weekday at today's UTC offset.
+
+    The Eve Connect app anchors the day profiles at midnight of 2024-04-0N
+    using the offset that applies when the schedule is written (in winter
+    ``2024-03-31T23:00:00Z`` for Monday in CET), not the offset of that date
+    in April (CEST), and stores them with ``useLocalTime`` false. A profile
+    anchored at the April offset with ``useLocalTime`` true did not open its
+    time slot on the wallbox.
+    """
     year, month = SCHEDULE_ANCHOR_YEAR_MONTH
-    return datetime.datetime(year, month, weekday + 1, tzinfo=tzinfo)
+    offset = (now or datetime.datetime.now(tzinfo)).astimezone(tzinfo).utcoffset()
+    return datetime.datetime(
+        year, month, weekday + 1, tzinfo=datetime.timezone(offset or datetime.timedelta(0))
+    )
 
 
 def build_schedule_day_request(
-    weekday: int, slots: list[TimeSlot], tzinfo: datetime.tzinfo
+    weekday: int,
+    slots: list[TimeSlot],
+    tzinfo: datetime.tzinfo,
+    now: datetime.datetime | None = None,
 ) -> dict[str, Any]:
     """Build the recurring weekly profile holding all slots of one weekday."""
     day_of_week = weekday + 1  # Monday = 1, like the app
@@ -283,15 +304,16 @@ def build_schedule_day_request(
             "recurrencyKind": "Weekly",
             "chargingProfilePurpose": PROFILE_PURPOSE_EXTERNAL,
             "stackLevel": 11 - day_of_week,
-            "useLocalTime": True,
+            "useLocalTime": False,
             "useRandomisedDelay": False,
             "chargingSchedule": {
                 "chargingRateUnit": "A",
-                "startSchedule": to_iso_z(schedule_anchor(weekday, tzinfo)),
+                "startSchedule": to_iso_z(schedule_anchor(weekday, tzinfo, now)),
                 "duration": SECONDS_PER_DAY,
                 "chargingSchedulePeriod": periods,
             },
-        }
+        },
+        connector_id=SCHEDULE_CONNECTOR_ID,
     )
 
 
