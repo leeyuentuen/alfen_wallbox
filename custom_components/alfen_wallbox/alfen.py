@@ -1082,8 +1082,8 @@ class AlfenDevice:
             return None
         if stop_date and stop_date >= start_date:
             return None  # the last transaction already ended
-        local_tz = datetime.datetime.now().astimezone().tzinfo
-        return start.replace(tzinfo=local_tz).astimezone(datetime.UTC), start_kwh * 1000
+        # The wallbox logs its transactions in UTC
+        return start.replace(tzinfo=datetime.UTC), start_kwh * 1000
 
     async def _post(
         self,
