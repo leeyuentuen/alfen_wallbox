@@ -635,18 +635,21 @@ async def test_log_parsing_charging_power_on(alfen_device: AlfenDevice):
 
 
 async def test_log_parsing_charging_power_off(alfen_device: AlfenDevice):
-    """Test parsing CHARGING_POWER_OFF log entries."""
+    """Test that CHARGING_POWER_OFF, which also occurs when pausing, keeps the tag."""
     log_response = (
         """12347_2024-01-15:12:00:00:INFO:charging.c:125:Socket #1 CHARGING_POWER_OFF tag: ABC123"""
     )
 
     alfen_device.latest_logs.append(log_response)
-    alfen_device.latest_tag = {("socket 1", "start", "taglog"): 12300}
+    alfen_device.latest_tag = {
+        ("socket 1", "start", "taglog"): 12300,
+        ("socket 1", "start", "tag"): "ABC123",
+    }
 
     with patch.object(alfen_device, "_fetch_log", new=AsyncMock(side_effect=[True, False])):
         await alfen_device._get_log()
 
-        assert alfen_device.latest_tag[("socket 1", "start", "tag")] == "No Tag"
+        assert alfen_device.latest_tag[("socket 1", "start", "tag")] == "ABC123"
 
 
 async def test_log_parsing_socket_2(alfen_device: AlfenDevice):
@@ -1449,3 +1452,38 @@ async def test_transaction_fetch_stops_without_progress(alfen_device: AlfenDevic
         await alfen_device._get_transaction()
 
     assert mock_get.await_count == 3
+
+
+def _state_line(line_id: int, state: str, tag: str | None = None) -> str:
+    """Build a socket main state log line."""
+    suffix = f", tag: {tag}" if tag else ""
+    return (
+        f"{line_id}_2026-12-25:12:24:28:INFO:socket.c:1:"
+        f"Socket #1: main state: {state}, CP: 8.8/8.9{suffix}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "tag", "expected"),
+    [
+        ("CHARGING_POWER_OFF", "ABC123", "ABC123"),
+        ("CHARGING_POWER_OFF_SUSPENDED", "ABC123", "ABC123"),
+        ("CHARGING_POWER_OFF_PHASE_CHANGE", "ABC123", "ABC123"),
+        ("NFC_AVAILABLE", None, "ABC123"),
+        ("CHARGING_TERMINATING", "ABC123", "No Tag"),
+        ("WAIT_FOR_DISCONNECT_CP", "ABC123", "No Tag"),
+        ("AVAILABLE", None, "No Tag"),
+    ],
+)
+async def test_tag_is_only_cleared_when_the_session_ends(
+    alfen_device: AlfenDevice, state: str, tag: str | None, expected: str
+):
+    """Test that pausing keeps the tag and ending the session clears it."""
+    page = "\n".join(
+        [_state_line(101, state, tag), _state_line(100, "CHARGING_POWER_ON", "ABC123")]
+    )
+
+    with patch.object(alfen_device, "_get", new=AsyncMock(side_effect=[page, None])):
+        await alfen_device._get_log()
+
+    assert alfen_device.latest_tag[("socket 1", "start", "tag")] == expected

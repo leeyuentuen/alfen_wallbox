@@ -84,6 +84,13 @@ _LOGGER = logging.getLogger(__name__)
 SOCKET_PATTERN = re.compile(r"Socket #(\d+)")
 # Pattern for extracting tag from log messages
 TAG_PATTERN = re.compile(r"tag:\s*(\S+)")
+# Socket main states in the log that mean the charging session is over. The
+# CHARGING_POWER_OFF states are deliberately not included: the wallbox also passes
+# through those before charging starts and while charging is paused.
+SESSION_END_PATTERN = re.compile(
+    r"\bCHARGING_TERMINATING\b"
+    r"|main state: (?:AVAILABLE|WAIT_FOR_DISCONNECT\w*|WAIT_FOR_RELEASE_AUTHORIZATION)\b"
+)
 
 # Stop reading transactions after this many pages in a row without progress
 MAX_STALLED_TRANSACTION_PAGES = 3
@@ -1819,11 +1826,9 @@ class AlfenDevice:
                     "CABLE_CONNECTED",
                 )
             )
-            is_disconnect = any(
-                event in message for event in ("CHARGING_POWER_OFF", "CHARGING_TERMINATING")
-            )
+            is_session_end = SESSION_END_PATTERN.search(message) is not None
 
-            if (is_connect or is_disconnect) and "tag:" in message:
+            if is_session_end or (is_connect and "tag:" in message):
                 tag_key = ("socket " + socket, "start", "tag")
                 taglog_key = ("socket " + socket, "start", "taglog")
 
@@ -1837,13 +1842,13 @@ class AlfenDevice:
                 if line_id > self.latest_tag[taglog_key]:
                     self.latest_tag[taglog_key] = line_id
 
-                    if is_connect:
+                    if is_session_end:
+                        self.latest_tag[tag_key] = "No Tag"
+                    else:
                         # Extract tag value
                         tag_match = TAG_PATTERN.search(message)
                         if tag_match:
                             self.latest_tag[tag_key] = tag_match.group(1)
-                    else:  # is_disconnect
-                        self.latest_tag[tag_key] = "No Tag"
 
     async def _get_transaction(self) -> None:
         """Get transaction data."""
