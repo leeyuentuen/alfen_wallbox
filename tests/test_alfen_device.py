@@ -1487,3 +1487,16 @@ async def test_tag_is_only_cleared_when_the_session_ends(
         await alfen_device._get_log()
 
     assert alfen_device.latest_tag[("socket 1", "start", "tag")] == expected
+
+
+async def test_transactions_loaded_only_after_reaching_the_end(alfen_device: AlfenDevice):
+    """Test that a failed request does not count as the end of the history."""
+    line = "5_txstart: id 0x1, socket 1, 2026-01-31 14:51:24 100.0kWh OLDTAG 3 1 y"
+
+    with patch.object(alfen_device, "_get", new=AsyncMock(side_effect=[line, None])):
+        await alfen_device._get_transaction()
+    assert alfen_device.transactions_loaded is False
+
+    with patch.object(alfen_device, "_get", new=AsyncMock(side_effect=[line, ""])):
+        await alfen_device._get_transaction()
+    assert alfen_device.transactions_loaded is True

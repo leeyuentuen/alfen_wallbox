@@ -212,6 +212,7 @@ class ChargingSession:
     solar_wh: float = 0.0
     grid_wh: float = 0.0
     _last_update: datetime.datetime | None = field(default=None, repr=False)
+    _idle_seen: bool = field(default=False, repr=False)
 
     @property
     def duration_seconds(self) -> int | None:
@@ -232,13 +233,16 @@ class ChargingSession:
         properties: dict[str, Any],
         now: datetime.datetime,
         resume_from: tuple[datetime.datetime, float] | None = None,
+        history_pending: bool = False,
     ) -> None:
         """Update from the latest properties.
 
         A session starts when the socket leaves an idle state (vehicle connected)
         and ends when it returns to one. ``resume_from`` (start, meter Wh) is used
         when a session is already running when tracking starts, e.g. after a
-        Home Assistant restart.
+        Home Assistant restart. As long as ``history_pending`` is set, that start
+        is not known yet: such a session is then not tracked until it is, because
+        a partly read history yields the start of a much older session.
         """
         state = _int(prop_value(properties, PROP_MAIN_STATE_SOCKET_1))
         if state is None:
@@ -247,8 +251,16 @@ class ChargingSession:
         power_w = _float(prop_value(properties, PROP_METER_POWER_SOCKET_1))
         connected = state not in IDLE_MAIN_STATES
 
+        if not connected:
+            self._idle_seen = True
+
         if connected and not self.active:
-            start, start_energy = resume_from if resume_from else (now, energy_wh)
+            start, start_energy = now, energy_wh
+            if not self._idle_seen:
+                if history_pending:
+                    return
+                if resume_from:
+                    start, start_energy = resume_from
             self.active = True
             self.start, self.end = start, None
             self.start_energy_wh = start_energy

@@ -204,3 +204,47 @@ def test_solar_split_sensors(mock_entry):
         "solar_kwh": 3.0,
         "grid_kwh": 1.0,
     }
+
+
+def test_session_waits_for_the_complete_history():
+    """Test that a partly read history does not set the session start.
+
+    After a restart with the car connected, the history is read in parts. The
+    start of an old session must not be used for the current one.
+    """
+    now = datetime.datetime(2026, 12, 25, 16, 30, tzinfo=datetime.UTC)
+    old_start = datetime.datetime(2026, 1, 31, 13, 51, tzinfo=datetime.UTC)
+    start = datetime.datetime(2026, 12, 25, 11, 24, tzinfo=datetime.UTC)
+    props = _props(**{"2501_1": 14, "2221_22": 1_010_000})
+    session = ChargingSession()
+
+    session.update(props, now, resume_from=(old_start, 100_000), history_pending=True)
+    assert session.active is False
+    assert session.start is None
+    assert session.energy_kwh is None
+
+    session.update(props, now, resume_from=(start, 1_000_000), history_pending=False)
+    assert session.active is True
+    assert session.start == start
+    assert session.energy_kwh == 10
+
+
+def test_session_starting_while_history_is_pending():
+    """Test that a session that is seen starting does not need the history."""
+    now = datetime.datetime(2026, 12, 25, 16, 30, tzinfo=datetime.UTC)
+    old_start = datetime.datetime(2026, 1, 31, 13, 51, tzinfo=datetime.UTC)
+    session = ChargingSession()
+
+    session.update(
+        _props(**{"2501_1": 2, "2221_22": 1_000_000}), now, history_pending=True
+    )
+    session.update(
+        _props(**{"2501_1": 5, "2221_22": 1_000_000}),
+        now,
+        resume_from=(old_start, 100_000),
+        history_pending=True,
+    )
+
+    assert session.active is True
+    assert session.start == now
+    assert session.energy_kwh == 0

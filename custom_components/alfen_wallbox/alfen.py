@@ -184,6 +184,8 @@ class AlfenDevice:
         # Current (or last) charging session of socket 1
         self.session = ChargingSession()
         self.transaction_offset = 0
+        # Whether the transaction history has been read up to its end
+        self.transactions_loaded = False
         # Fetch both histories once in the first update cycle, so the sensors
         # built from them are filled after a restart instead of staying empty
         # until the 20th/60th cycle has passed.
@@ -686,6 +688,9 @@ class AlfenDevice:
                 self.properties,
                 datetime.datetime.now(datetime.UTC),
                 resume_from=self._open_transaction_start("socket 1"),
+                history_pending=(
+                    CAT_TRANSACTIONS in self.category_options and not self.transactions_loaded
+                ),
             )
 
             # 9. Log total update time for monitoring
@@ -1881,6 +1886,10 @@ class AlfenDevice:
                 url=self.__get_url(f"transactions?{query}"),
                 json_decode=False,
             )
+            if response is None:
+                # The request failed, so the end of the history was not reached
+                return
+
             # _LOGGER.debug(response)
             # split this text into lines with \n
             lines = str(response).splitlines()
@@ -2014,6 +2023,8 @@ class AlfenDevice:
                 # check if last line is reached
                 if line == lines[-1]:
                     break
+
+        self.transactions_loaded = True
 
     async def async_request(
         self, method: str, cmd: str, json_data: dict[str, Any] | None = None
