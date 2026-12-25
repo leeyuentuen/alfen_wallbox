@@ -1500,3 +1500,41 @@ async def test_transactions_loaded_only_after_reaching_the_end(alfen_device: Alf
     with patch.object(alfen_device, "_get", new=AsyncMock(side_effect=[line, ""])):
         await alfen_device._get_transaction()
     assert alfen_device.transactions_loaded is True
+
+
+@pytest.mark.parametrize(
+    ("categories", "state", "expected"),
+    [
+        (["states", "transactions"], 2, "No Tag"),
+        (["states", "transactions"], 14, "ABC123"),
+        (["states", "transactions"], 11, "ABC123"),
+        # Without regular refreshes the state is the one from startup
+        (["transactions"], 2, "ABC123"),
+    ],
+)
+async def test_update_clears_the_tag_of_an_available_socket(
+    alfen_device: AlfenDevice, categories: list[str], state: int, expected: str
+):
+    """Test that the tag is cleared once the car is gone, also without log events."""
+    alfen_device.category_options = categories
+    alfen_device.get_static_properties = False
+    alfen_device.static_properties = []
+    alfen_device.log_counter = alfen_device.transaction_counter = 0
+    alfen_device.latest_tag = {
+        ("socket 1", "start", "tag"): "ABC123",
+        ("socket 2", "start", "tag"): "DEF456",
+    }
+    props = [
+        {ID: "2501_1", VALUE: state, "cat": "states"},
+        {ID: "2502_1", VALUE: 14, "cat": "states"},
+    ]
+
+    with (
+        patch.object(alfen_device, "_proactive_login", new=AsyncMock(return_value=True)),
+        patch.object(alfen_device, "_fetch_dynamic_properties", new=AsyncMock(return_value=props)),
+        patch.object(alfen_device, "async_update_charging_profiles", new=AsyncMock()),
+    ):
+        assert await alfen_device.async_update() is True
+
+    assert alfen_device.latest_tag[("socket 1", "start", "tag")] == expected
+    assert alfen_device.latest_tag[("socket 2", "start", "tag")] == "DEF456"

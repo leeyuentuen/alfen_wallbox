@@ -92,6 +92,10 @@ SESSION_END_PATTERN = re.compile(
     r"|main state: (?:AVAILABLE|WAIT_FOR_DISCONNECT\w*|WAIT_FOR_RELEASE_AUTHORIZATION)\b"
 )
 
+# Main state property per socket, and its value when nothing is connected
+SOCKET_MAIN_STATE_PROPS = {"socket 1": "2501_1", "socket 2": "2502_1"}
+MAIN_STATE_AVAILABLE = 2
+
 # Stop reading transactions after this many pages in a row without progress
 MAX_STALLED_TRANSACTION_PAGES = 3
 
@@ -633,6 +637,21 @@ class AlfenDevice:
         else:
             self.history_fetch_retries = 0
 
+    def _clear_tag_of_available_sockets(self) -> None:
+        """Clear the tag of every socket that is available again.
+
+        Not every wallbox logs the end of a session in a way that is recognized,
+        and the transactions are only read once in a while. The socket state is
+        refreshed all the time, provided that its category is.
+        """
+        if not self.latest_tag or CAT_STATES not in self.category_options:
+            return
+        for socket, prop_id in SOCKET_MAIN_STATE_PROPS.items():
+            tag_key = (socket, "start", "tag")
+            state = self.properties.get(prop_id, {}).get(VALUE)
+            if state == MAIN_STATE_AVAILABLE and tag_key in self.latest_tag:
+                self.latest_tag[tag_key] = "No Tag"
+
     async def async_update(self) -> bool:
         """Update the device properties.
 
@@ -682,6 +701,9 @@ class AlfenDevice:
 
             # 7b. Fetch logs and transactions (according to schedule)
             await self._fetch_logs_and_transactions()
+
+            # 7c. A socket without a car has no tag
+            self._clear_tag_of_available_sockets()
 
             # 8. Track the current charging session
             self.session.update(
