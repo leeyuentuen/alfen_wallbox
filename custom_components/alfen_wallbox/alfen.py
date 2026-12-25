@@ -85,6 +85,9 @@ SOCKET_PATTERN = re.compile(r"Socket #(\d+)")
 # Pattern for extracting tag from log messages
 TAG_PATTERN = re.compile(r"tag:\s*(\S+)")
 
+# Stop reading transactions after this many pages in a row without progress
+MAX_STALLED_TRANSACTION_PAGES = 3
+
 # Rate limiting constants for failed login attempts
 LOGIN_RATE_LIMIT_WINDOW = 60  # seconds
 LOGIN_RATE_LIMIT_MAX_ATTEMPTS = 5  # max failed attempts per window
@@ -1849,12 +1852,23 @@ class AlfenDevice:
         transactionLoop = True
         counter = 0
         unknownLine = 0
-        maxOffset = 500000
+        highest_offset = -1
+        stalled_pages = 0
         while transactionLoop:
-            # Validate and cap offset to prevent unbounded values
             if not isinstance(offset, int) or offset < 0:
                 offset = 0
-            offset = min(offset, maxOffset)
+
+            # The offset is a transaction line ID, which keeps growing over the
+            # lifetime of the wallbox. It must not be capped: that would request
+            # the same page forever once the IDs pass the cap. Stop when the
+            # pages no longer bring anything new instead.
+            if offset > highest_offset:
+                highest_offset = offset
+                stalled_pages = 0
+            else:
+                stalled_pages += 1
+                if stalled_pages >= MAX_STALLED_TRANSACTION_PAGES:
+                    break
 
             # Use urlencode for safe URL construction
             query = urlencode({OFFSET: offset})
@@ -1955,12 +1969,8 @@ class AlfenDevice:
                         tid = int(splitline[0].split("_", 2)[0])
                         if tid > offset:
                             offset = tid
-                            # Cap offset to prevent unbounded growth
-                            offset = min(offset, maxOffset)
                             continue
                         offset = offset + 1
-                        # Cap offset to prevent unbounded growth
-                        offset = min(offset, maxOffset)
                         continue
                     elif "0_Empty" in line:
                         # break if the transaction is empty

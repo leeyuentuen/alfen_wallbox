@@ -314,7 +314,7 @@ The integration implements several security measures (as of 2026-01):
 2. **URL Parameter Validation**:
    - API parameter IDs validated against `^[a-zA-Z0-9_-]+$` pattern
    - All URL parameters properly encoded using `urllib.parse.urlencode()`
-   - Offset values validated and capped at 100,000 to prevent unbounded growth
+   - Log offsets are validated and capped at 100,000; transaction offsets are line IDs and must not be capped (the fetch stops when pages bring nothing new)
 
 3. **JSON Response Validation**:
    - Comprehensive validation of API response structure

@@ -1409,3 +1409,43 @@ async def test_get_charging_profiles_skips_system_ids(alfen_device: AlfenDevice)
     # unsigned 32-bit ID normalised to the app's signed pause profile ID
     assert -12122008 in alfen_device.charging_profiles_by_id
     assert alfen_device.pause_active
+
+
+async def test_transactions_beyond_500000_are_read_and_terminate(alfen_device: AlfenDevice):
+    """Test that transaction IDs above the former 500000 cap are read.
+
+    The cap made the integration request the same page forever, so the newest
+    session never showed up and every fetch ran into its timeout.
+    """
+    history = [
+        "499998_txstart: id 0x1, socket 1, 2026-10-07 08:01:28 100.0kWh OLDTAG 3 1 y",
+        *(f"{i}_mv: socket 1, 2026-10-08 00:24:49 110.0" for i in range(499999, 500010)),
+        "500010_txstop: id 0x1, socket 1, 2026-10-08 08:00:00 120.0kWh OLDTAG 3 1 y",
+        "500011_txstart: id 0x1, socket 1, 2026-12-25 12:24:28 120.0kWh NEWTAG 4 1 y",
+        "500012_mv: socket 1, 2026-12-25 12:40:00 121.0",
+    ]
+    requests = 0
+
+    async def fake_get(url: str, **kwargs) -> str:
+        nonlocal requests
+        requests += 1
+        assert requests < 50, "transaction fetch does not terminate"
+        offset = int(url.split("offset=")[1])
+        return "\n".join([ln for ln in history if int(ln.split("_")[0]) >= offset][:5])
+
+    with patch.object(alfen_device, "_get", new=fake_get):
+        await alfen_device._get_transaction()
+
+    assert alfen_device.latest_tag[("socket 1", "start", "tag")] == "NEWTAG"
+    assert alfen_device.latest_tag[("socket 1", "mv", "kWh")] == "121.0"
+    assert alfen_device.transaction_offset == 500012
+
+
+async def test_transaction_fetch_stops_without_progress(alfen_device: AlfenDevice):
+    """Test that a page that cannot be parsed does not cause an endless loop."""
+    responses = ["7_txstart: truncated"] * 10
+
+    with patch.object(alfen_device, "_get", new=AsyncMock(side_effect=responses)) as mock_get:
+        await alfen_device._get_transaction()
+
+    assert mock_get.await_count == 3
