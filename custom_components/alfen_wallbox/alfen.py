@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from asyncio import timeout
-from collections import deque
 from collections.abc import Callable
 import datetime
 import hashlib
@@ -84,6 +83,14 @@ _LOGGER = logging.getLogger(__name__)
 SOCKET_PATTERN = re.compile(r"Socket #(\d+)")
 # Pattern for extracting tag from log messages
 TAG_PATTERN = re.compile(r"tag:\s*(\S+)")
+# Log line: <position>_<UTC time>Z:<level>:<source file>:<line number>:<message>
+# The position is not an ID: it shifts when the wallbox drops its oldest lines.
+LOG_LINE_PATTERN = re.compile(
+    r"^\d+_(?P<time>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z?"
+    r"(?P<source>:\w+:[^:]*:\d+):(?P<message>.*)$"
+)
+# How far to read back in the log at most, in lines
+MAX_LOG_LINES = 320
 # Socket main states in the log that mean the charging session is over. The
 # CHARGING_POWER_OFF states are deliberately not included: the wallbox also passes
 # through those before charging starts and while charging is paused.
@@ -207,8 +214,8 @@ class AlfenDevice:
         # Delay between category fetches to spread API load (configurable, 0-5 seconds)
         self.category_fetch_delay = category_fetch_delay
         self.last_updated: datetime.datetime | None = None
-        # Use deque with maxlen to limit memory usage
-        self.latest_logs: deque[str] = deque(maxlen=500)
+        self.latest_logs: list[str] = []  # the most recently read log page
+        self.latest_log_time = ""  # up to where the log has been read
         # prevent multiple call to wallbox
         self._lock = asyncio.Lock()
         self.update_values: dict[str, dict[str, Any]] = {}
@@ -1777,7 +1784,7 @@ class AlfenDevice:
         _LOGGER.debug("[%s] Run Command response %s", self.log_id, str(response))
 
     async def _fetch_log(self, log_offset: int) -> bool | None:
-        """Fetch the log."""
+        """Fetch one page of the log into latest_logs."""
         # Validate and cap offset to prevent unbounded values
         if not isinstance(log_offset, int) or log_offset < 0:
             log_offset = 0
@@ -1791,91 +1798,82 @@ class AlfenDevice:
         )
         if response is None:
             return None
-        lines = response.splitlines()
 
-        # Add unique lines to deque (deque automatically handles maxlen)
-        for line in lines:
-            if line and line not in self.latest_logs:
-                self.latest_logs.append(line)
-
+        self.latest_logs = [line for line in response.splitlines() if line]
         return True
 
     async def _get_log(self) -> None:
-        """Get the log."""
+        """Read the log back to where the previous read ended.
+
+        The offset counts lines back from the newest one and every response holds
+        a fixed number of lines, oldest first. Every page is processed right away,
+        so the newest lines are not lost when a later page is slow or times out.
+        """
         log_offset = 0
+        newest = self.latest_log_time
+        newer_line: list[str] = []
 
-        # Fetch logs (max 5 pages)
-        while await self._fetch_log(log_offset):
-            log_offset += 1
-            if log_offset > 5:
+        while log_offset < MAX_LOG_LINES:
+            if not await self._fetch_log(log_offset):
+                return  # failed: read the same part again next time
+            lines = self.latest_logs
+            # Include the line after this page, it can be the rest of the last line
+            self._process_log_lines(lines + newer_line)
+
+            times = [match["time"] for line in lines if (match := LOG_LINE_PATTERN.match(line))]
+            if not times:
                 break
+            newest = max(newest, *times)
+            if min(times) <= self.latest_log_time:
+                break
+            log_offset += len(lines)
+            newer_line = lines[:1]
 
-        # Process logs in reverse order (most recent first)
+        self.latest_log_time = newest
+
+    def _process_log_lines(self, lines: list[str]) -> None:
+        """Update the tag per socket from consecutive log lines, oldest first."""
         if self.latest_tag is None:
             self.latest_tag = {}
 
-        for log_line in reversed(self.latest_logs):
-            # Parse log line format: <line_id>_<rest>
-            underscore_pos = log_line.find("_")
-            if underscore_pos == -1 or underscore_pos >= 20:
+        # Long messages continue on a next line with the same time and source
+        entries: list[tuple[str, str, str]] = []
+        for line in lines:
+            if not (match := LOG_LINE_PATTERN.match(line)):
                 continue
+            log_time, source, message = match["time"], match["source"], match["message"]
+            if entries and entries[-1][:2] == (log_time, source) and "Socket #" not in message:
+                message = entries.pop()[2] + message
+            entries.append((log_time, source, message))
 
-            try:
-                line_id = int(log_line[:underscore_pos])
-            except ValueError:
-                _LOGGER.debug(
-                    "[%s] Skipping log line with invalid ID format: %s",
-                    self.log_id,
-                    log_line,
-                )
-                continue
-
-            # Split remaining content by colons
-            parts = log_line[underscore_pos + 1 :].split(":")
-            if len(parts) < 7:
-                continue
-
-            # Reconstruct message from parts[6] onwards
-            message = ":".join(parts[6:])
-
-            # Extract socket number if present
+        # Newest first, so that it wins from another event at the same time
+        for log_time, _, message in reversed(entries):
             socket_match = SOCKET_PATTERN.search(message)
             if not socket_match:
                 continue
-            socket = socket_match.group(1)
+            socket = "socket " + socket_match.group(1)
 
-            # Check for connection events with tags
-            is_connect = any(
+            if SESSION_END_PATTERN.search(message):
+                self._set_tag(socket, log_time, "No Tag")
+            elif any(
                 event in message
                 for event in (
                     "EV_CONNECTED_AUTHORIZED",
                     "CHARGING_POWER_ON",
                     "CABLE_CONNECTED",
                 )
-            )
-            is_session_end = SESSION_END_PATTERN.search(message) is not None
+            ) and (tag_match := TAG_PATTERN.search(message)):
+                tag = tag_match.group(1)
+                self._set_tag(socket, log_time, "No Tag" if tag == "none" else tag)
 
-            if is_session_end or (is_connect and "tag:" in message):
-                tag_key = ("socket " + socket, "start", "tag")
-                taglog_key = ("socket " + socket, "start", "taglog")
-
-                # Initialize if needed
-                if taglog_key not in self.latest_tag:
-                    self.latest_tag[taglog_key] = 0
-                if tag_key not in self.latest_tag:
-                    self.latest_tag[tag_key] = None
-
-                # Only update if this is a newer log entry
-                if line_id > self.latest_tag[taglog_key]:
-                    self.latest_tag[taglog_key] = line_id
-
-                    if is_session_end:
-                        self.latest_tag[tag_key] = "No Tag"
-                    else:
-                        # Extract tag value
-                        tag_match = TAG_PATTERN.search(message)
-                        if tag_match:
-                            self.latest_tag[tag_key] = tag_match.group(1)
+    def _set_tag(self, socket: str, event_time: str, tag: str) -> None:
+        """Set the tag of a socket, unless a more recent event did so already."""
+        if self.latest_tag is None:
+            self.latest_tag = {}
+        event_time = event_time.replace(" ", "T")
+        if event_time > self.latest_tag.get((socket, "start", "tagtime"), ""):
+            self.latest_tag[socket, "start", "tagtime"] = event_time
+            self.latest_tag[socket, "start", "tag"] = tag
 
     async def _get_transaction(self) -> None:
         """Get transaction data."""
@@ -1952,7 +1950,7 @@ class AlfenDevice:
 
                         if self.latest_tag is None:
                             self.latest_tag = {}
-                        self.latest_tag[socket, "start", "tag"] = tag
+                        self._set_tag(socket, date, tag)
                         self.latest_tag[socket, "start", "date"] = date
                         self.latest_tag[socket, "start", "kWh"] = kWh
 

@@ -83,8 +83,9 @@ The wallbox organizes properties into **categories** that can be selectively ref
      - Decrease categories per cycle (default 15, range 1-15) to fetch fewer categories per update
      - Increase category fetch delay (default 0s, range 0-5s) to spread API load
    - Property dict building preserves unfetched categories between cycles
-   - Log parsing uses regex patterns and bounded deque (maxlen=500) to limit memory
+   - Log parsing uses regex patterns and handles one log page at a time to limit memory
    - **Log fetching happens every 20 cycles (~7 minutes with default 20s interval)** to reduce API load
+   - The log endpoint returns 16 lines per request and `offset` counts lines back from the newest one. The number in front of a line is a position that shifts, so order lines by their UTC time
    - **Logs removed from default categories** to prevent memory leaks on wallbox hardware
    - Transaction fetching happens every 60 cycles (~20 minutes with default 20s interval)
    - Update cycle timing is logged (info if >2s, debug otherwise)
@@ -287,7 +288,7 @@ logger:
 
 ### Memory Management
 
-- **Log storage**: Uses `deque(maxlen=500)` to prevent unbounded growth
+- **Log storage**: Only the most recently read log page is kept
 - **Property caching**: Static properties loaded once and reused
 - **Update queue**: Pending updates stored efficiently in dict
 
