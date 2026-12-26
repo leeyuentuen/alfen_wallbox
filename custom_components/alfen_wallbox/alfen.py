@@ -102,6 +102,10 @@ SESSION_END_PATTERN = re.compile(
 # Main state property per socket, and its value when nothing is connected
 SOCKET_MAIN_STATE_PROPS = {"socket 1": "2501_1", "socket 2": "2502_1"}
 MAIN_STATE_AVAILABLE = 2
+# Main states from authorization until the end of the session, where a tag is known
+SESSION_MAIN_STATES = frozenset({5, 10, 11, 12, 13, 14, 15, 16, 44})
+# How many cycles per session to look for its tag before waiting for the schedule
+MAX_TAG_FETCHES = 5
 
 # Stop reading transactions after this many pages in a row without progress
 MAX_STALLED_TRANSACTION_PAGES = 3
@@ -216,6 +220,7 @@ class AlfenDevice:
         self.last_updated: datetime.datetime | None = None
         self.latest_logs: list[str] = []  # the most recently read log page
         self.latest_log_time = ""  # up to where the log has been read
+        self.tag_fetches: dict[str, int] = {}  # extra fetches in this session per socket
         # prevent multiple call to wallbox
         self._lock = asyncio.Lock()
         self.update_values: dict[str, dict[str, Any]] = {}
@@ -594,6 +599,11 @@ class AlfenDevice:
             )
             self.force_update_transaction = False
 
+        # Do not wait for the schedule when the tag of a new session is unknown
+        if self._is_tag_missing():
+            logs_due = CAT_LOGS in self.category_options
+            transactions_due = CAT_TRANSACTIONS in self.category_options
+
         if not logs_due and not transactions_due:
             return
 
@@ -643,6 +653,21 @@ class AlfenDevice:
                     self.transaction_counter = TRANSACTION_FETCH_INTERVAL - 1
         else:
             self.history_fetch_retries = 0
+
+    def _is_tag_missing(self) -> bool:
+        """Return whether to look for the tag of a session that has just started."""
+        if CAT_STATES not in self.category_options:
+            return False
+        missing = False
+        for socket, prop_id in SOCKET_MAIN_STATE_PROPS.items():
+            if self.properties.get(prop_id, {}).get(VALUE) not in SESSION_MAIN_STATES:
+                self.tag_fetches[socket] = 0
+                continue
+            tag = (self.latest_tag or {}).get((socket, "start", "tag"))
+            if tag in (None, "No Tag") and self.tag_fetches.get(socket, 0) < MAX_TAG_FETCHES:
+                self.tag_fetches[socket] = self.tag_fetches.get(socket, 0) + 1
+                missing = True
+        return missing
 
     def _clear_tag_of_available_sockets(self) -> None:
         """Clear the tag of every socket that is available again.

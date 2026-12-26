@@ -1635,3 +1635,38 @@ async def test_update_clears_the_tag_of_an_available_socket(
 
     assert alfen_device.latest_tag[("socket 1", "start", "tag")] == expected
     assert alfen_device.latest_tag[("socket 2", "start", "tag")] == "DEF456"
+
+
+async def test_tag_is_fetched_when_a_session_starts(alfen_device: AlfenDevice):
+    """Test that a new session does not wait for the schedule, but does not keep trying."""
+    key = ("socket 1", "start", "tag")
+    alfen_device.category_options = ["states", "logs", "transactions"]
+    alfen_device.log_counter = alfen_device.transaction_counter = 0
+    alfen_device.latest_tag = {key: "No Tag"}
+
+    async def cycles(state: int, count: int) -> None:
+        alfen_device.properties = {"2501_1": {ID: "2501_1", VALUE: state}}
+        for _ in range(count):
+            alfen_device.log_counter = alfen_device.transaction_counter = 0
+            await alfen_device._fetch_logs_and_transactions()
+
+    with (
+        patch.object(alfen_device, "_get_log", new=AsyncMock()) as mock_log,
+        patch.object(alfen_device, "_get_transaction", new=AsyncMock()) as mock_transaction,
+    ):
+        await cycles(state=2, count=3)  # available
+        await cycles(state=54, count=3)  # connected, not authorized
+        assert mock_log.await_count == mock_transaction.await_count == 0
+
+        await cycles(state=5, count=1)
+        assert mock_log.await_count == mock_transaction.await_count == 1
+
+        alfen_device.latest_tag[key] = "ABC123"
+        await cycles(state=14, count=3)
+        assert mock_transaction.await_count == 1
+
+        # A session without a tag
+        alfen_device.latest_tag[key] = "No Tag"
+        await cycles(state=2, count=1)
+        await cycles(state=14, count=10)
+        assert mock_transaction.await_count == 1 + 5
