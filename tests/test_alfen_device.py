@@ -13,6 +13,7 @@ from custom_components.alfen_wallbox.alfen import (
     MAX_HISTORY_FETCH_RETRIES,
     TRANSACTION_FETCH_INTERVAL,
     AlfenDevice,
+    ChargingProfileError,
 )
 from custom_components.alfen_wallbox.const import ID, PROPERTIES, TOTAL, VALUE
 
@@ -1277,6 +1278,106 @@ async def test_pause_and_resume_charging(alfen_device: AlfenDevice):
         "chargingprofiles?clear=-19571004",
         "chargingprofiles?clear=-12122008",
     ]
+
+
+def _reject_missing_clears(cmd, payload):
+    """Mimic the wallbox: clearing a profile that is not stored gives HTTP 400."""
+    if "?clear=" in cmd:
+        raise ChargingProfileError(f"Wallbox rejected {cmd.split('?', 1)[-1]} (HTTP 400) {{\"version\":2,}}")
+    return ""
+
+
+async def test_boost_works_when_no_pause_profile_is_stored(alfen_device: AlfenDevice):
+    """A 400 on clearing the absent pause profile must not abort the boost."""
+    alfen_device.properties = {"3280_4": {"id": "3280_4", "value": 0, "cat": "generic"}}
+    with (
+        patch.object(alfen_device, "_profile_post", new=AsyncMock(side_effect=_reject_missing_clears)) as mock_post,
+        patch.object(alfen_device, "async_update_charging_profiles", new=AsyncMock()),
+        patch.object(alfen_device, "set_value", new=AsyncMock()) as mock_set,
+    ):
+        await alfen_device.set_boost_mode()
+
+    assert _posted(mock_post)[-1][0] == "chargingprofiles?add"
+    mock_set.assert_called_once_with("3280_4", 1)
+
+
+async def test_pause_and_resume_work_without_stored_profiles(alfen_device: AlfenDevice):
+    """Pause and resume ignore a 400 for profiles that are not stored."""
+    with (
+        patch.object(alfen_device, "_profile_post", new=AsyncMock(side_effect=_reject_missing_clears)) as mock_post,
+        patch.object(alfen_device, "async_update_charging_profiles", new=AsyncMock()),
+    ):
+        await alfen_device.pause_charging()
+        await alfen_device.resume_charging()
+
+    assert "chargingprofiles?add" in [cmd for cmd, _ in _posted(mock_post)]
+
+
+async def test_clear_profiles_still_raises_other_errors(alfen_device: AlfenDevice):
+    """Only HTTP 400 is ignored; other failures still surface."""
+    with (
+        patch.object(
+            alfen_device,
+            "_profile_post",
+            new=AsyncMock(side_effect=ChargingProfileError("Timeout talking to the wallbox")),
+        ),
+        pytest.raises(ChargingProfileError),
+    ):
+        await alfen_device._clear_profiles(-12122008)
+
+
+async def test_failed_boost_does_not_set_solar_override(alfen_device: AlfenDevice):
+    """When the boost profile is rejected the solar override stays untouched."""
+    alfen_device.properties = {"3280_4": {"id": "3280_4", "value": 0, "cat": "generic"}}
+
+    async def reject_add(cmd, payload):
+        if cmd.endswith("?add"):
+            raise ChargingProfileError("Wallbox rejected add (HTTP 500)")
+        return ""
+
+    with (
+        patch.object(alfen_device, "_profile_post", new=AsyncMock(side_effect=reject_add)),
+        patch.object(alfen_device, "async_update_charging_profiles", new=AsyncMock()),
+        patch.object(alfen_device, "set_value", new=AsyncMock()) as mock_set,
+        pytest.raises(ChargingProfileError),
+    ):
+        await alfen_device.set_boost_mode()
+    mock_set.assert_not_called()
+
+
+async def test_schedule_off_forces_recompute_with_short_pause(alfen_device: AlfenDevice):
+    """Switching the schedule off clears it, then adds and clears the pause profile."""
+    alfen_device.charging_profiles_by_id = {234202408: {"chargingProfileId": 234202408}}
+    with (
+        patch.object(alfen_device, "_profile_post", new=AsyncMock(return_value="")) as mock_post,
+        patch.object(alfen_device, "async_update_charging_profiles", new=AsyncMock()),
+        patch("custom_components.alfen_wallbox.alfen.asyncio.sleep", new=AsyncMock()) as mock_sleep,
+    ):
+        await alfen_device.set_schedule_enabled(False)
+
+    calls = _posted(mock_post)
+    assert [cmd for cmd, _ in calls] == [
+        "chargingprofiles?clear=234202408",
+        "chargingprofiles?add",
+        "chargingprofiles?clear=-12122008",
+    ]
+    assert calls[1][1]["csChargingProfiles"]["chargingProfileId"] == -12122008
+    mock_sleep.assert_awaited_once()
+
+
+async def test_schedule_off_keeps_an_existing_pause(alfen_device: AlfenDevice):
+    """A pause set by the user is not lifted when the schedule is switched off."""
+    alfen_device.charging_profiles_by_id = {
+        234202408: {"chargingProfileId": 234202408},
+        -12122008: {"chargingProfileId": -12122008},
+    }
+    with (
+        patch.object(alfen_device, "_profile_post", new=AsyncMock(return_value="")) as mock_post,
+        patch.object(alfen_device, "async_update_charging_profiles", new=AsyncMock()),
+    ):
+        await alfen_device.set_schedule_enabled(False)
+
+    assert [cmd for cmd, _ in _posted(mock_post)] == ["chargingprofiles?clear=234202408"]
 
 
 async def test_charge_control_state_from_profiles(alfen_device: AlfenDevice):

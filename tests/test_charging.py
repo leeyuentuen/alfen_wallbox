@@ -61,10 +61,12 @@ def test_active_phases():
 def test_build_schedule_day_request_matches_app_format():
     """Day profiles mirror the app: ID per weekday, stack 11-day, anchor 2024-04-0N."""
     tz = ZoneInfo("Europe/Amsterdam")
+    winter = datetime.datetime(2026, 12, 21, 14, 0, tzinfo=tz)
     request = charging.build_schedule_day_request(
-        2, [TimeSlot(79200, 86400, 16, 3), TimeSlot(3600, 7200, 10, 1)], tz
+        2, [TimeSlot(79200, 86400, 16, 3), TimeSlot(3600, 7200, 10, 1)], tz, now=winter
     )
-    assert request["connectorId"] == 0
+    # Same connector as the apply-schedule profile, or the slots never open
+    assert request["connectorId"] == charging.SCHEDULE_CONNECTOR_ID == 1
     profile = request["csChargingProfiles"]
     assert profile["chargingProfileId"] == 234202403  # Wednesday
     assert profile["stackLevel"] == 8
@@ -72,8 +74,10 @@ def test_build_schedule_day_request_matches_app_format():
     assert profile["recurrencyKind"] == "Weekly"
     assert profile["chargingProfilePurpose"] == "ChargingStationExternalConstraints"
     schedule = profile["chargingSchedule"]
-    # Local midnight Wednesday 2024-04-03 (CEST) serialised as UTC like JS toISOString
-    assert schedule["startSchedule"] == "2024-04-02T22:00:00.000Z"
+    # Like the app: midnight Wednesday 2024-04-03 at today's offset (CET in
+    # December), serialised as UTC like JS toISOString, useLocalTime false
+    assert schedule["startSchedule"] == "2024-04-02T23:00:00.000Z"
+    assert profile["useLocalTime"] is False
     assert schedule["duration"] == 86400
     # Leading 0/1 periods mirror the app; OCPP needs the first period at 0
     assert schedule["chargingSchedulePeriod"] == [
@@ -86,12 +90,36 @@ def test_build_schedule_day_request_matches_app_format():
     ]
 
 
+def test_schedule_anchor_uses_current_offset():
+    """The anchor follows the offset of the moment the schedule is written."""
+    tz = ZoneInfo("Europe/Amsterdam")
+    summer = datetime.datetime(2026, 7, 1, 12, 0, tzinfo=tz)
+    winter = datetime.datetime(2026, 12, 21, 12, 0, tzinfo=tz)
+    assert charging.to_iso_z(charging.schedule_anchor(0, tz, summer)) == "2024-03-31T22:00:00.000Z"
+    assert charging.to_iso_z(charging.schedule_anchor(0, tz, winter)) == "2024-03-31T23:00:00.000Z"
+    assert charging.to_iso_z(charging.schedule_anchor(0, datetime.UTC)) == "2024-04-01T00:00:00.000Z"
+
+
 def test_build_pause_and_apply_schedule_requests():
     """Pause = stack 1000 limit 0; apply schedule = stack 1 limit 0."""
     pause = charging.build_pause_request()["csChargingProfiles"]
     assert (pause["chargingProfileId"], pause["stackLevel"]) == (-12122008, 1000)
     apply = charging.build_apply_schedule_request()["csChargingProfiles"]
     assert (apply["chargingProfileId"], apply["stackLevel"]) == (234202408, 1)
+
+
+def test_apply_schedule_request_mirrors_eve_connect():
+    """The app stores two zero periods (0 and 1) with useLocalTime false."""
+    apply = charging.build_apply_schedule_request()["csChargingProfiles"]
+    assert apply["useLocalTime"] is False
+    periods = apply["chargingSchedule"]["chargingSchedulePeriod"]
+    assert [(p["startPeriod"], p["limit"]) for p in periods] == [(0, 0), (1, 0)]
+
+
+def test_apply_schedule_request_targets_connector_1():
+    """The apply-schedule profile goes to connector 1, other profiles to 0."""
+    assert charging.build_apply_schedule_request()["connectorId"] == charging.APPLY_SCHEDULE_CONNECTOR_ID == 1
+    assert charging.build_pause_request()["connectorId"] == 0
 
 
 def test_wrap_profile_request_is_idempotent():

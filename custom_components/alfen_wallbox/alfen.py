@@ -73,6 +73,9 @@ POST_HEADER_JSON = {"Content-Type": "application/json"}
 
 # Charging profiles are refreshed every this many update cycles (~5 min at 20 s)
 PROFILE_REFRESH_INTERVAL = 15
+# Length of the pause used to make the wallbox recompute its limit after the
+# schedule is switched off
+SCHEDULE_OFF_PAUSE_SECONDS = 3
 
 
 class ChargingProfileError(Exception):
@@ -804,9 +807,19 @@ class AlfenDevice:
         await self._refresh_after_profile_change()
 
     async def _clear_profiles(self, *profile_ids: int) -> None:
-        """Clear several profiles by ID."""
+        """Clear several profiles by ID.
+
+        The wallbox answers HTTP 400 when the profile does not exist (for
+        example clearing the pause profile before a boost). The profile is
+        gone either way, so that is not treated as an error.
+        """
         for profile_id in profile_ids:
-            await self.clear_charging_profile(profile_id)
+            try:
+                await self.clear_charging_profile(profile_id)
+            except ChargingProfileError as err:
+                if "(HTTP 400)" not in str(err):
+                    raise
+                _LOGGER.debug("[%s] Profile %s not present, nothing to clear", self.log_id, profile_id)
 
     async def _set_solar_override(self, enabled: bool) -> None:
         """Boost sets the solar override (3280_4), charge / pause clear it."""
@@ -874,11 +887,13 @@ class AlfenDevice:
 
     async def set_boost_mode(self) -> None:
         """Charge at full power for 3 hours, overriding solar and schedule limits."""
-        await self._set_solar_override(True)
         await self._clear_profiles(PROFILE_ID_PAUSE)
         await self.add_charging_profile(
             charging.build_boost_request(self._boost_current(), self._wallbox_time())
         )
+        # Only set the solar override once the boost profile is stored, so a
+        # failed boost does not leave it on.
+        await self._set_solar_override(True)
         await self._refresh_after_profile_change()
 
     async def stop_boost_mode(self) -> None:
@@ -966,7 +981,15 @@ class AlfenDevice:
         if enabled:
             await self.add_charging_profile(charging.build_apply_schedule_request())
         else:
-            await self.clear_charging_profile(PROFILE_ID_APPLY_SCHEDULE)
+            await self._clear_profiles(PROFILE_ID_APPLY_SCHEDULE)
+            # Removing the apply-schedule profile does not always make the
+            # wallbox recompute its current limit: a waiting or running session
+            # stays at 0 A or at the slot power. A short pause + resume (what
+            # "resume" in the Eve Connect app achieves) forces the recompute.
+            if PROFILE_ID_PAUSE not in self.charging_profiles_by_id:
+                await self.add_charging_profile(charging.build_pause_request())
+                await asyncio.sleep(SCHEDULE_OFF_PAUSE_SECONDS)
+                await self._clear_profiles(PROFILE_ID_PAUSE)
         await self._refresh_after_profile_change()
 
     async def set_schedule_day(self, weekday: int, slots: list[TimeSlot], refresh: bool = True) -> None:
