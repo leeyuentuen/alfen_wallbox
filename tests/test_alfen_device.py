@@ -3,6 +3,7 @@
 import asyncio
 import datetime
 import json
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -675,6 +676,25 @@ async def test_fetch_log_max_pages(alfen_device: AlfenDevice):
 
         # 20 pages of 16 lines
         assert alfen_device._fetch_log.call_count == 20
+
+
+async def test_open_transaction_start_is_utc(alfen_device: AlfenDevice, monkeypatch):
+    """Test that the transaction start is read as UTC, not as local time."""
+    alfen_device.latest_tag = {
+        ("socket 1", "start", "date"): "2026-12-25 11:24:15",
+        ("socket 1", "start", "kWh"): "15891.957",
+    }
+
+    with monkeypatch.context() as patched:
+        patched.setenv("TZ", "Europe/Amsterdam")
+        time.tzset()
+        result = alfen_device._open_transaction_start("socket 1")
+    time.tzset()
+
+    assert result is not None
+    start, start_wh = result
+    assert start == datetime.datetime(2026, 12, 25, 11, 24, 15, tzinfo=datetime.UTC)
+    assert start_wh == pytest.approx(15_891_957)
 
 
 async def test_keep_logout_blocks_requests(alfen_device: AlfenDevice):
