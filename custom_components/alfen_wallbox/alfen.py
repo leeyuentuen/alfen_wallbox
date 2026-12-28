@@ -236,6 +236,8 @@ class AlfenDevice:
         # Rate limiting for login attempts (security)
         self._login_attempts: list[float] = []
         self._login_retry_after = 0.0
+        # Last read wallbox clock and the monotonic time at which it was read
+        self._clock_reading: tuple[datetime.datetime, float] | None = None
         # force update transaction
         self.force_update_transaction = False
 
@@ -947,12 +949,29 @@ class AlfenDevice:
         return value if value > 0 else 32
 
     def _wallbox_time(self) -> datetime.datetime:
-        """Return the wallbox clock (2059_0, ms since epoch) or HA's UTC clock."""
-        value = self.properties.get(PROP_DATE_TIME, {}).get(VALUE)
-        try:
-            return datetime.datetime.fromtimestamp(int(value) / 1000, tz=datetime.UTC)
-        except (TypeError, ValueError, OverflowError, OSError):
+        """Return the current time on the wallbox clock, or HA's UTC clock if unknown.
+
+        The clock is only read at startup when the generic category is not
+        refreshed, so add the time that has passed since it was read.
+        """
+        if self._clock_reading is None:
             return datetime.datetime.now(datetime.UTC)
+        wallbox_time, read_at = self._clock_reading
+        return wallbox_time + datetime.timedelta(seconds=time.monotonic() - read_at)
+
+    def _remember_wallbox_clock(self, properties: list[dict[str, Any]]) -> None:
+        """Store the wallbox clock (2059_0, ms since epoch) when it was just read."""
+        for prop in properties:
+            if prop[ID] != PROP_DATE_TIME:
+                continue
+            try:
+                wallbox_time = datetime.datetime.fromtimestamp(
+                    int(prop[VALUE]) / 1000, tz=datetime.UTC
+                )
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                return
+            self._clock_reading = (wallbox_time, time.monotonic())
+            return
 
     async def set_boost_mode(self) -> None:
         """Charge at full power for 3 hours, overriding solar and schedule limits."""
@@ -1771,6 +1790,7 @@ class AlfenDevice:
 
                 # merge the properties with response properties
                 properties.extend(response[PROPERTIES])
+                self._remember_wallbox_clock(response[PROPERTIES])
                 nextRequest = response[TOTAL] > (offset + len(response[PROPERTIES]))
                 offset += len(response[PROPERTIES])
             elif attempt >= 3:

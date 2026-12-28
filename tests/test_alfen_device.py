@@ -1270,6 +1270,65 @@ async def test_set_boost_mode_sets_solar_override_only_when_present(alfen_device
     mock_set.assert_called_once_with("3280_4", 1)
 
 
+async def _read_wallbox_clock(device: AlfenDevice, value) -> None:
+    """Let the device read the generic category with the given clock value."""
+    response = {PROPERTIES: [{ID: "2059_0", VALUE: value, "cat": "generic"}], TOTAL: 1}
+    with patch.object(device, "_get", new=AsyncMock(return_value=response)):
+        properties = await device._get_all_properties_value("generic")
+    device.properties.update({prop[ID]: prop for prop in properties})
+
+
+async def _start_boost(device: AlfenDevice) -> dict:
+    """Start a boost and return the profile that is sent to the wallbox."""
+    with (
+        patch.object(device, "_profile_post", new=AsyncMock(return_value=None)) as mock_post,
+        patch.object(device, "async_update_charging_profiles", new=AsyncMock()),
+    ):
+        await device.set_boost_mode()
+    return _posted(mock_post)[-1][1]["csChargingProfiles"]
+
+
+@pytest.mark.parametrize("hours", [0, 1, 4, 24])
+async def test_boost_starts_now_when_the_clock_was_read_earlier(alfen_device: AlfenDevice, hours: int):
+    """Test that a boost lasts 3 hours when the clock was only read at startup."""
+    now = datetime.datetime.now(datetime.UTC)
+    read_at = now - datetime.timedelta(hours=hours)
+
+    with patch("custom_components.alfen_wallbox.alfen.time") as mock_time:
+        mock_time.monotonic.return_value = 1000.0
+        await _read_wallbox_clock(alfen_device, int(read_at.timestamp() * 1000))
+        mock_time.monotonic.return_value = 1000.0 + hours * 3600
+        profile = await _start_boost(alfen_device)
+
+    start = datetime.datetime.fromisoformat(profile["chargingSchedule"]["startSchedule"])
+    assert abs(start - now) < datetime.timedelta(seconds=1)
+
+    alfen_device.charging_profiles_by_id = {profile["chargingProfileId"]: profile}
+    assert alfen_device.charge_control == "boost"
+
+
+async def test_boost_uses_the_wallbox_clock_when_it_is_off(alfen_device: AlfenDevice):
+    """Test that the start follows the most recently read wallbox clock, not HA's clock."""
+    with patch("custom_components.alfen_wallbox.alfen.time") as mock_time:
+        mock_time.monotonic.return_value = 1000.0
+        await _read_wallbox_clock(alfen_device, 1704067200000)  # 2024-01-01T00:00:00Z
+        mock_time.monotonic.return_value = 2000.0
+        await _read_wallbox_clock(alfen_device, 1735689600000)  # 2025-01-01T00:00:00Z
+        mock_time.monotonic.return_value = 2090.0
+        profile = await _start_boost(alfen_device)
+
+    assert profile["chargingSchedule"]["startSchedule"] == "2025-01-01T00:01:30.000Z"
+
+
+async def test_boost_uses_ha_clock_when_the_wallbox_clock_is_unknown(alfen_device: AlfenDevice):
+    """Test that an unreadable wallbox clock falls back to HA's clock."""
+    await _read_wallbox_clock(alfen_device, None)
+    profile = await _start_boost(alfen_device)
+
+    start = datetime.datetime.fromisoformat(profile["chargingSchedule"]["startSchedule"])
+    assert abs(datetime.datetime.now(datetime.UTC) - start) < datetime.timedelta(seconds=5)
+
+
 async def test_stop_boost_mode_clears_boost_profile(alfen_device: AlfenDevice):
     """stop_boost_mode clears the boost profile by raw ID (?clear=<id>)."""
     with (
