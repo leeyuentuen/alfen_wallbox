@@ -306,7 +306,7 @@
                 "name": "Startorsak"
             },
             "system_date_time": {
-                "name": "Systemdatum/tid"
+                "name": "Klockavvikelse"
             },
             "last_modify_datetime": {
                 "name": "Senaste konfigändring"

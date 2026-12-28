@@ -1,8 +1,11 @@
 """Test the Alfen Wallbox sensor platform."""
 
+import datetime
 from unittest.mock import MagicMock
 
+from homeassistant.helpers import entity_registry as er
 import pytest
+from pytest_homeassistant_custom_component.common import MockEntityPlatform
 
 from custom_components.alfen_wallbox.const import DOMAIN, ID, VALUE
 from custom_components.alfen_wallbox.sensor import (
@@ -668,3 +671,46 @@ async def test_main_sensor_naming_consistency_with_alfen_sensor(mock_entry, mock
     # Both should have the description name in their name
     assert "Status Code Socket 1" in main_sensor.name
     assert "Status Code Socket 1" in regular_sensor.name
+
+
+async def test_clock_difference_name_and_unique_id(mock_entry, mock_coordinator):
+    """Test that the sensor shows minutes and was renamed without a new unique ID."""
+    description = next(d for d in ALFEN_SENSOR_TYPES if d.api_param == "2059_0")
+    device = mock_coordinator.device
+    behind = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=5)
+    device.properties["2059_0"][VALUE] = int(behind.timestamp() * 1000)
+
+    sensor = AlfenSensor(mock_entry, description)
+
+    assert sensor.name == f"{device.name} Clock Difference"
+    assert sensor.unique_id == f"{device.id}-system_date_time"
+    assert sensor.native_value == pytest.approx(5, abs=0.2)
+
+
+@pytest.mark.parametrize(
+    ("existing", "entity_id"),
+    [
+        (True, "sensor.test_wallbox_system_datetime"),
+        (False, "sensor.test_wallbox_clock_difference"),
+    ],
+)
+async def test_clock_difference_entity_id(
+    hass, mock_entry, mock_coordinator, existing: bool, entity_id: str
+):
+    """Test that existing installations keep the entity ID from before the rename."""
+    registry = er.async_get(hass)
+    if existing:
+        registry.async_get_or_create(
+            "sensor",
+            DOMAIN,
+            "alfen_test-system_date_time",
+            suggested_object_id="test_wallbox_system_datetime",
+        )
+
+    description = next(d for d in ALFEN_SENSOR_TYPES if d.api_param == "2059_0")
+    sensor = AlfenSensor(mock_entry, description)
+    platform = MockEntityPlatform(hass, domain="sensor", platform_name=DOMAIN)
+    await platform.async_add_entities([sensor])
+
+    assert list(registry.entities) == [entity_id]
+    assert hass.states.get(entity_id).name == "Test Wallbox Clock Difference"

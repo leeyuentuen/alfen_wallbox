@@ -306,7 +306,7 @@
                 "name": "Motivo avvio"
             },
             "system_date_time": {
-                "name": "Data/ora sistema"
+                "name": "Differenza dell'orologio"
             },
             "last_modify_datetime": {
                 "name": "Ultima modifica config"

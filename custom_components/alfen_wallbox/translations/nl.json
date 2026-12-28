@@ -306,7 +306,7 @@
                 "name": "Opstartreden"
             },
             "system_date_time": {
-                "name": "Systeem datum/tijd"
+                "name": "Klokverschil"
             },
             "last_modify_datetime": {
                 "name": "Laatste configuratiewijziging"

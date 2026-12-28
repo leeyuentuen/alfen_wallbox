@@ -306,7 +306,7 @@
                 "name": "Raison du démarrage"
             },
             "system_date_time": {
-                "name": "Date/heure système"
+                "name": "Écart d'horloge"
             },
             "last_modify_datetime": {
                 "name": "Dernière modification config"

@@ -306,7 +306,7 @@
                 "name": "Startgrund"
             },
             "system_date_time": {
-                "name": "Systemdatum/-zeit"
+                "name": "Uhrzeitabweichung"
             },
             "last_modify_datetime": {
                 "name": "Letzte Konfigurationsänderung"
