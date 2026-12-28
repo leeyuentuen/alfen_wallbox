@@ -306,7 +306,7 @@
                 "name": "Oppstartsårsak"
             },
             "system_date_time": {
-                "name": "Systemdato/tid"
+                "name": "Klokkeavvik"
             },
             "last_modify_datetime": {
                 "name": "Siste konfigurasjon endret"

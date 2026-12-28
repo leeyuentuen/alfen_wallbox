@@ -340,7 +340,7 @@ ALFEN_SENSOR_TYPES: Final[tuple[AlfenSensorDescription, ...]] = (
     ),
     AlfenSensorDescription(
         key="system_date_time",
-        name="System Datetime",
+        name="Clock Difference",
         icon="mdi:timer-outline",
         api_param="2059_0",
         unit=UnitOfTime.MINUTES,

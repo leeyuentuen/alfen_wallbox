@@ -306,7 +306,7 @@
                 "name": "Razón de arranque"
             },
             "system_date_time": {
-                "name": "Fecha/hora del sistema"
+                "name": "Diferencia de reloj"
             },
             "last_modify_datetime": {
                 "name": "Última modificación config"

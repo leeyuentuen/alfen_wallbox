@@ -306,7 +306,7 @@
                 "name": "Opstartsårsag"
             },
             "system_date_time": {
-                "name": "Systemdato/tid"
+                "name": "Urafvigelse"
             },
             "last_modify_datetime": {
                 "name": "Sidste konfiguration ændret"
