@@ -607,7 +607,7 @@ async def test_transaction_parsing_empty(alfen_device: AlfenDevice):
 
 async def test_log_parsing_ev_connected(alfen_device: AlfenDevice):
     """Test parsing EV_CONNECTED_AUTHORIZED log entries."""
-    log_response = """12345_2024-01-15:10:30:00:INFO:charging.c:123:Socket #1 EV_CONNECTED_AUTHORIZED tag: ABC123"""
+    log_response = """12345_2024-01-15T10:30:00.000Z:INFO:charging.c:123:Socket #1 EV_CONNECTED_AUTHORIZED tag: ABC123"""
 
     alfen_device.latest_logs.append(log_response)
 
@@ -622,7 +622,7 @@ async def test_log_parsing_ev_connected(alfen_device: AlfenDevice):
 async def test_log_parsing_charging_power_on(alfen_device: AlfenDevice):
     """Test parsing CHARGING_POWER_ON log entries."""
     log_response = (
-        """12346_2024-01-15:10:31:00:INFO:charging.c:124:Socket #1 CHARGING_POWER_ON tag: XYZ789"""
+        """12346_2024-01-15T10:31:00.000Z:INFO:charging.c:124:Socket #1 CHARGING_POWER_ON tag: XYZ789"""
     )
 
     alfen_device.latest_logs.append(log_response)
@@ -636,23 +636,26 @@ async def test_log_parsing_charging_power_on(alfen_device: AlfenDevice):
 
 
 async def test_log_parsing_charging_power_off(alfen_device: AlfenDevice):
-    """Test parsing CHARGING_POWER_OFF log entries."""
+    """Test that CHARGING_POWER_OFF, which also occurs when pausing, keeps the tag."""
     log_response = (
-        """12347_2024-01-15:12:00:00:INFO:charging.c:125:Socket #1 CHARGING_POWER_OFF tag: ABC123"""
+        """12347_2024-01-15T12:00:00.000Z:INFO:charging.c:125:Socket #1 CHARGING_POWER_OFF tag: ABC123"""
     )
 
     alfen_device.latest_logs.append(log_response)
-    alfen_device.latest_tag = {("socket 1", "start", "taglog"): 12300}
+    alfen_device.latest_tag = {
+        ("socket 1", "start", "tagtime"): "2024-01-15T09:00:00.000",
+        ("socket 1", "start", "tag"): "ABC123",
+    }
 
     with patch.object(alfen_device, "_fetch_log", new=AsyncMock(side_effect=[True, False])):
         await alfen_device._get_log()
 
-        assert alfen_device.latest_tag[("socket 1", "start", "tag")] == "No Tag"
+        assert alfen_device.latest_tag[("socket 1", "start", "tag")] == "ABC123"
 
 
 async def test_log_parsing_socket_2(alfen_device: AlfenDevice):
     """Test parsing log entries for socket 2."""
-    log_response = """12348_2024-01-15:10:30:00:INFO:charging.c:126:Socket #2 EV_CONNECTED_AUTHORIZED tag: DEF456"""
+    log_response = """12348_2024-01-15T10:30:00.000Z:INFO:charging.c:126:Socket #2 EV_CONNECTED_AUTHORIZED tag: DEF456"""
 
     alfen_device.latest_logs.append(log_response)
 
@@ -665,12 +668,13 @@ async def test_log_parsing_socket_2(alfen_device: AlfenDevice):
 
 
 async def test_fetch_log_max_pages(alfen_device: AlfenDevice):
-    """Test that log fetching stops after max pages."""
+    """Test that log fetching stops after the maximum number of lines."""
+    alfen_device.latest_logs = ["1_2024-01-15T10:30:00.000Z:INFO:a.c:1:x"] * 16
     with patch.object(alfen_device, "_fetch_log", new=AsyncMock(return_value=True)):
         await alfen_device._get_log()
 
-        # Should fetch up to 6 pages (0-5)
-        assert alfen_device._fetch_log.call_count == 6
+        # 20 pages of 16 lines
+        assert alfen_device._fetch_log.call_count == 20
 
 
 async def test_keep_logout_blocks_requests(alfen_device: AlfenDevice):
@@ -1011,7 +1015,7 @@ async def test_get_log_malformed_lines(alfen_device: AlfenDevice):
 async def test_get_log_no_socket_in_message(alfen_device: AlfenDevice):
     """Test log parsing with messages without socket number."""
     log_without_socket = (
-        "12345_2024-01-15:10:30:00:INFO:charging.c:123:No socket number here tag: ABC123"
+        "12345_2024-01-15T10:30:00.000Z:INFO:charging.c:123:No socket number here tag: ABC123"
     )
     alfen_device.latest_logs.append(log_without_socket)
 
@@ -1024,7 +1028,7 @@ async def test_get_log_no_socket_in_message(alfen_device: AlfenDevice):
 
 async def test_get_log_cable_connected_event(alfen_device: AlfenDevice):
     """Test log parsing with CABLE_CONNECTED event."""
-    log_line = "12350_2024-01-15:10:30:00:INFO:charging.c:123:Socket #1 CABLE_CONNECTED tag: XYZ789"
+    log_line = "12350_2024-01-15T10:30:00.000Z:INFO:charging.c:123:Socket #1 CABLE_CONNECTED tag: XYZ789"
     alfen_device.latest_logs.append(log_line)
 
     with patch.object(alfen_device, "_fetch_log", new=AsyncMock(side_effect=[True, False])):
@@ -1036,9 +1040,9 @@ async def test_get_log_cable_connected_event(alfen_device: AlfenDevice):
 
 async def test_get_log_charging_terminating_event(alfen_device: AlfenDevice):
     """Test log parsing with CHARGING_TERMINATING event."""
-    alfen_device.latest_tag = {("socket 1", "start", "taglog"): 12300}
+    alfen_device.latest_tag = {("socket 1", "start", "tagtime"): "2024-01-15T09:00:00.000"}
     log_line = (
-        "12351_2024-01-15:12:00:00:INFO:charging.c:125:Socket #1 CHARGING_TERMINATING tag: ABC123"
+        "12351_2024-01-15T12:00:00.000Z:INFO:charging.c:125:Socket #1 CHARGING_TERMINATING tag: ABC123"
     )
     alfen_device.latest_logs.append(log_line)
 
@@ -1051,12 +1055,12 @@ async def test_get_log_charging_terminating_event(alfen_device: AlfenDevice):
 async def test_get_log_older_entry_ignored(alfen_device: AlfenDevice):
     """Test that older log entries don't override newer ones."""
     alfen_device.latest_tag = {
-        ("socket 1", "start", "taglog"): 12400,
+        ("socket 1", "start", "tagtime"): "2024-01-15T11:00:00.000",
         ("socket 1", "start", "tag"): "NEW123",
     }
 
     # Older log entry (lower ID)
-    old_log = "12300_2024-01-15:10:00:00:INFO:charging.c:123:Socket #1 EV_CONNECTED_AUTHORIZED tag: OLD456"
+    old_log = "12300_2024-01-15T10:00:00.000Z:INFO:charging.c:123:Socket #1 EV_CONNECTED_AUTHORIZED tag: OLD456"
     alfen_device.latest_logs.append(old_log)
 
     with patch.object(alfen_device, "_fetch_log", new=AsyncMock(side_effect=[True, False])):
@@ -1510,3 +1514,260 @@ async def test_get_charging_profiles_skips_system_ids(alfen_device: AlfenDevice)
     # unsigned 32-bit ID normalised to the app's signed pause profile ID
     assert -12122008 in alfen_device.charging_profiles_by_id
     assert alfen_device.pause_active
+
+
+async def test_transactions_beyond_500000_are_read_and_terminate(alfen_device: AlfenDevice):
+    """Test that transaction IDs above the former 500000 cap are read.
+
+    The cap made the integration request the same page forever, so the newest
+    session never showed up and every fetch ran into its timeout.
+    """
+    history = [
+        "499998_txstart: id 0x1, socket 1, 2026-10-07 08:01:28 100.0kWh OLDTAG 3 1 y",
+        *(f"{i}_mv: socket 1, 2026-10-08 00:24:49 110.0" for i in range(499999, 500010)),
+        "500010_txstop: id 0x1, socket 1, 2026-10-08 08:00:00 120.0kWh OLDTAG 3 1 y",
+        "500011_txstart: id 0x1, socket 1, 2026-12-25 12:24:28 120.0kWh NEWTAG 4 1 y",
+        "500012_mv: socket 1, 2026-12-25 12:40:00 121.0",
+    ]
+    requests = 0
+
+    async def fake_get(url: str, **kwargs) -> str:
+        nonlocal requests
+        requests += 1
+        assert requests < 50, "transaction fetch does not terminate"
+        offset = int(url.split("offset=")[1])
+        return "\n".join([ln for ln in history if int(ln.split("_")[0]) >= offset][:5])
+
+    with patch.object(alfen_device, "_get", new=fake_get):
+        await alfen_device._get_transaction()
+
+    assert alfen_device.latest_tag[("socket 1", "start", "tag")] == "NEWTAG"
+    assert alfen_device.latest_tag[("socket 1", "mv", "kWh")] == "121.0"
+    assert alfen_device.transaction_offset == 500012
+
+
+async def test_transaction_fetch_stops_without_progress(alfen_device: AlfenDevice):
+    """Test that a page that cannot be parsed does not cause an endless loop."""
+    responses = ["7_txstart: truncated"] * 10
+
+    with patch.object(alfen_device, "_get", new=AsyncMock(side_effect=responses)) as mock_get:
+        await alfen_device._get_transaction()
+
+    assert mock_get.await_count == 3
+
+
+def _state_line(line_id: int, state: str, tag: str | None = None) -> str:
+    """Build a socket main state log line."""
+    suffix = f", tag: {tag}" if tag else ""
+    return (
+        f"{line_id}_2026-12-25T12:{line_id // 60:02}:{line_id % 60:02}.000Z:INFO:socket.c:1:"
+        f"Socket #1: main state: {state}, CP: 8.8/8.9{suffix}"
+    )
+
+
+def _filler(count: int, minute: int) -> list[str]:
+    """Build log lines that have nothing to do with a session."""
+    return [
+        f"1_2026-12-25T12:{minute:02}:{i // 10:02}.{i % 10}00Z:INFO:web.c:198:state BUSY"
+        for i in range(count)
+    ]
+
+
+def _log_server(log: list[str], offsets: list[int]):
+    """Serve a log like the wallbox does: 16 lines, offset lines before the end."""
+
+    async def fake_get(url: str, **kwargs) -> str:
+        offset = int(url.split("offset=")[1])
+        offsets.append(offset)
+        end = max(len(log) - offset, 0)
+        return "\n".join(log[max(end - 16, 0) : end])
+
+    return fake_get
+
+
+async def test_log_is_read_without_overlap_until_known_lines(alfen_device: AlfenDevice):
+    """Test that the offset is used as a number of lines and known lines end the read."""
+    start = _state_line(1, "EV_CONNECTED_AUTHORIZED", "NEWTAG")
+    log = [*_filler(300, minute=0)[:5], start, *_filler(90, minute=1)]
+    offsets: list[int] = []
+
+    with patch.object(alfen_device, "_get", new=_log_server(log, offsets)):
+        await alfen_device._get_log()
+        assert offsets == [0, 16, 32, 48, 64, 80, 96]
+        assert alfen_device.latest_tag[("socket 1", "start", "tag")] == "NEWTAG"
+
+        offsets.clear()
+        log.extend(_filler(20, minute=2))
+        await alfen_device._get_log()
+        assert offsets == [0, 16]
+
+
+async def test_log_order_is_by_time_not_by_position(alfen_device: AlfenDevice):
+    """Test that a newer event with a lower position number is used."""
+    log = ["4188672" + _state_line(60, "AVAILABLE", "none")[2:]]
+
+    with patch.object(alfen_device, "_get", new=_log_server(log, [])):
+        await alfen_device._get_log()
+        assert alfen_device.latest_tag[("socket 1", "start", "tag")] == "No Tag"
+
+        log.append("4185088" + _state_line(120, "EV_CONNECTED_AUTHORIZED", "NEWTAG")[3:])
+        await alfen_device._get_log()
+
+    assert alfen_device.latest_tag[("socket 1", "start", "tag")] == "NEWTAG"
+
+
+@pytest.mark.parametrize("newer_lines", [0, 5, 15])
+async def test_log_line_that_continues_on_the_next_line(
+    alfen_device: AlfenDevice, newer_lines: int
+):
+    """Test that a tag that is cut off is completed, also across two pages."""
+    prefix = "2026-12-25T12:00:01.000Z:INFO:taskMain.c:1454:"
+    log = [
+        *_filler(20, minute=0)[:5],
+        f"1_{prefix}Socket #1: main state: CHARGING_POWER_ON, CP: 11.8/-11.3, tag: ABC1",
+        f"2_{prefix}23",
+        *_filler(newer_lines, minute=1),
+    ]
+
+    with patch.object(alfen_device, "_get", new=_log_server(log, [])):
+        await alfen_device._get_log()
+
+    assert alfen_device.latest_tag[("socket 1", "start", "tag")] == "ABC123"
+
+
+async def test_older_transaction_does_not_replace_the_tag(alfen_device: AlfenDevice):
+    """Test that rereading the history keeps a tag from a more recent log event."""
+    log = [_state_line(100, "CHARGING_POWER_ON", "NEWTAG")]
+    history = "5_txstart: id 0x1, socket 1, 2026-01-31 14:51:24 100.0kWh OLDTAG 3 1 y"
+
+    with patch.object(alfen_device, "_get", new=_log_server(log, [])):
+        await alfen_device._get_log()
+    with patch.object(alfen_device, "_get", new=AsyncMock(side_effect=[history, ""])):
+        await alfen_device._get_transaction()
+
+    assert alfen_device.latest_tag[("socket 1", "start", "tag")] == "NEWTAG"
+
+
+async def test_tag_is_kept_when_a_later_log_page_times_out(alfen_device: AlfenDevice):
+    """Test that pages read before a timeout are used."""
+    page = _state_line(100, "EV_CONNECTED_AUTHORIZED", "NEWTAG")
+
+    with (
+        patch.object(alfen_device, "_get", new=AsyncMock(side_effect=[page, TimeoutError])),
+        pytest.raises(TimeoutError),
+    ):
+        await alfen_device._get_log()
+
+    assert alfen_device.latest_tag[("socket 1", "start", "tag")] == "NEWTAG"
+
+
+@pytest.mark.parametrize(
+    ("state", "tag", "expected"),
+    [
+        ("CHARGING_POWER_OFF", "ABC123", "ABC123"),
+        ("CHARGING_POWER_OFF_SUSPENDED", "ABC123", "ABC123"),
+        ("CHARGING_POWER_OFF_PHASE_CHANGE", "ABC123", "ABC123"),
+        ("NFC_AVAILABLE", None, "ABC123"),
+        ("CHARGING_TERMINATING", "ABC123", "No Tag"),
+        ("WAIT_FOR_DISCONNECT_CP", "ABC123", "No Tag"),
+        ("AVAILABLE", None, "No Tag"),
+    ],
+)
+async def test_tag_is_only_cleared_when_the_session_ends(
+    alfen_device: AlfenDevice, state: str, tag: str | None, expected: str
+):
+    """Test that pausing keeps the tag and ending the session clears it."""
+    page = "\n".join(
+        [_state_line(101, state, tag), _state_line(100, "CHARGING_POWER_ON", "ABC123")]
+    )
+
+    with patch.object(alfen_device, "_get", new=AsyncMock(side_effect=[page, None])):
+        await alfen_device._get_log()
+
+    assert alfen_device.latest_tag[("socket 1", "start", "tag")] == expected
+
+
+async def test_transactions_loaded_only_after_reaching_the_end(alfen_device: AlfenDevice):
+    """Test that a failed request does not count as the end of the history."""
+    line = "5_txstart: id 0x1, socket 1, 2026-01-31 14:51:24 100.0kWh OLDTAG 3 1 y"
+
+    with patch.object(alfen_device, "_get", new=AsyncMock(side_effect=[line, None])):
+        await alfen_device._get_transaction()
+    assert alfen_device.transactions_loaded is False
+
+    with patch.object(alfen_device, "_get", new=AsyncMock(side_effect=[line, ""])):
+        await alfen_device._get_transaction()
+    assert alfen_device.transactions_loaded is True
+
+
+@pytest.mark.parametrize(
+    ("categories", "state", "expected"),
+    [
+        (["states", "transactions"], 2, "No Tag"),
+        (["states", "transactions"], 14, "ABC123"),
+        (["states", "transactions"], 11, "ABC123"),
+        # Without regular refreshes the state is the one from startup
+        (["transactions"], 2, "ABC123"),
+    ],
+)
+async def test_update_clears_the_tag_of_an_available_socket(
+    alfen_device: AlfenDevice, categories: list[str], state: int, expected: str
+):
+    """Test that the tag is cleared once the car is gone, also without log events."""
+    alfen_device.category_options = categories
+    alfen_device.get_static_properties = False
+    alfen_device.static_properties = []
+    alfen_device.log_counter = alfen_device.transaction_counter = 0
+    alfen_device.latest_tag = {
+        ("socket 1", "start", "tag"): "ABC123",
+        ("socket 2", "start", "tag"): "DEF456",
+    }
+    props = [
+        {ID: "2501_1", VALUE: state, "cat": "states"},
+        {ID: "2502_1", VALUE: 14, "cat": "states"},
+    ]
+
+    with (
+        patch.object(alfen_device, "_proactive_login", new=AsyncMock(return_value=True)),
+        patch.object(alfen_device, "_fetch_dynamic_properties", new=AsyncMock(return_value=props)),
+        patch.object(alfen_device, "async_update_charging_profiles", new=AsyncMock()),
+    ):
+        assert await alfen_device.async_update() is True
+
+    assert alfen_device.latest_tag[("socket 1", "start", "tag")] == expected
+    assert alfen_device.latest_tag[("socket 2", "start", "tag")] == "DEF456"
+
+
+async def test_tag_is_fetched_when_a_session_starts(alfen_device: AlfenDevice):
+    """Test that a new session does not wait for the schedule, but does not keep trying."""
+    key = ("socket 1", "start", "tag")
+    alfen_device.category_options = ["states", "logs", "transactions"]
+    alfen_device.log_counter = alfen_device.transaction_counter = 0
+    alfen_device.latest_tag = {key: "No Tag"}
+
+    async def cycles(state: int, count: int) -> None:
+        alfen_device.properties = {"2501_1": {ID: "2501_1", VALUE: state}}
+        for _ in range(count):
+            alfen_device.log_counter = alfen_device.transaction_counter = 0
+            await alfen_device._fetch_logs_and_transactions()
+
+    with (
+        patch.object(alfen_device, "_get_log", new=AsyncMock()) as mock_log,
+        patch.object(alfen_device, "_get_transaction", new=AsyncMock()) as mock_transaction,
+    ):
+        await cycles(state=2, count=3)  # available
+        await cycles(state=54, count=3)  # connected, not authorized
+        assert mock_log.await_count == mock_transaction.await_count == 0
+
+        await cycles(state=5, count=1)
+        assert mock_log.await_count == mock_transaction.await_count == 1
+
+        alfen_device.latest_tag[key] = "ABC123"
+        await cycles(state=14, count=3)
+        assert mock_transaction.await_count == 1
+
+        # A session without a tag
+        alfen_device.latest_tag[key] = "No Tag"
+        await cycles(state=2, count=1)
+        await cycles(state=14, count=10)
+        assert mock_transaction.await_count == 1 + 5
