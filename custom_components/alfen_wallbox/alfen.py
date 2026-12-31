@@ -1069,7 +1069,7 @@ class AlfenDevice:
                 charging.build_schedule_day_request(weekday, slots, self.timezone)
             )
         elif PROFILE_IDS_SCHEDULE_DAYS[weekday] in self.charging_profiles_by_id:
-            await self.clear_charging_profile(PROFILE_IDS_SCHEDULE_DAYS[weekday])
+            await self._clear_profiles(PROFILE_IDS_SCHEDULE_DAYS[weekday])
         if refresh:
             await self._refresh_after_profile_change()
 
@@ -1149,11 +1149,14 @@ class AlfenDevice:
     async def clear_schedule(self, weekdays: list[int] | None = None) -> None:
         """Remove the slots of the given weekdays (all days and the toggle if None)."""
         days = range(7) if weekdays is None else weekdays
-        for weekday in days:
-            await self.clear_charging_profile(PROFILE_IDS_SCHEDULE_DAYS[weekday])
+        # Days without slots have no stored profile: the wallbox answers
+        # HTTP 400 for those, which _clear_profiles ignores.
+        profile_ids = [PROFILE_IDS_SCHEDULE_DAYS[weekday] for weekday in days]
         if weekdays is None:
-            await self.clear_charging_profile(PROFILE_ID_APPLY_SCHEDULE)
+            profile_ids.append(PROFILE_ID_APPLY_SCHEDULE)
+        await self._clear_profiles(*profile_ids)
         await self._refresh_after_profile_change()
+
     def _open_transaction_start(self, socket: str) -> tuple[datetime.datetime, float] | None:
         """Return (start, meter Wh) of an open transaction found in the log, if any.
 

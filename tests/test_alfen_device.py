@@ -1337,6 +1337,55 @@ async def test_pause_and_resume_work_without_stored_profiles(alfen_device: Alfen
     assert "chargingprofiles?add" in [cmd for cmd, _ in _posted(mock_post)]
 
 
+async def test_clear_schedule_skips_days_without_profile(alfen_device: AlfenDevice):
+    """Clearing the whole schedule continues past days that have no slots (#287)."""
+    stored = {234202403, 234202408}  # only Wednesday and the apply-schedule profile exist
+
+    async def wallbox(cmd, payload):
+        if "?clear=" in cmd and int(cmd.rsplit("=", 1)[-1]) not in stored:
+            raise ChargingProfileError(f"Wallbox rejected {cmd.split('?', 1)[-1]} (HTTP 400)")
+        return ""
+
+    with (
+        patch.object(alfen_device, "_profile_post", new=AsyncMock(side_effect=wallbox)) as mock_post,
+        patch.object(alfen_device, "async_update_charging_profiles", new=AsyncMock()),
+    ):
+        await alfen_device.clear_schedule()
+
+    assert [cmd for cmd, _ in _posted(mock_post)] == [
+        f"chargingprofiles?clear={profile_id}"
+        for profile_id in (*range(234202401, 234202408), 234202408)
+    ]
+
+
+async def test_clear_schedule_selected_days_without_profile(alfen_device: AlfenDevice):
+    """Clearing selected empty days does not fail and keeps the schedule toggle."""
+    with (
+        patch.object(alfen_device, "_profile_post", new=AsyncMock(side_effect=_reject_missing_clears)) as mock_post,
+        patch.object(alfen_device, "async_update_charging_profiles", new=AsyncMock()),
+    ):
+        await alfen_device.clear_schedule([0, 6])
+
+    assert [cmd for cmd, _ in _posted(mock_post)] == [
+        "chargingprofiles?clear=234202401",
+        "chargingprofiles?clear=234202407",
+    ]
+
+
+async def test_clear_schedule_still_raises_other_errors(alfen_device: AlfenDevice):
+    """A real failure while clearing the schedule still surfaces."""
+    with (
+        patch.object(
+            alfen_device,
+            "_profile_post",
+            new=AsyncMock(side_effect=ChargingProfileError("Timeout talking to the wallbox")),
+        ),
+        patch.object(alfen_device, "async_update_charging_profiles", new=AsyncMock()),
+        pytest.raises(ChargingProfileError),
+    ):
+        await alfen_device.clear_schedule()
+
+
 async def test_clear_profiles_still_raises_other_errors(alfen_device: AlfenDevice):
     """Only HTTP 400 is ignored; other failures still surface."""
     with (
